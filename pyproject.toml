@@ -3,10 +3,13 @@ name = "ollama-speedtest"
 version = "0.1.0"
 description = "Measure basic Ollama model latency metrics, including time to first token."
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "textual>=8.2.8",
+]
 
 [project.scripts]
 ollama-speedtest = "ollama_speedtest:main"
+ollama-speedtest-tui = "ollama_speedtest.tui:main"
 
 [build-system]
 requires = ["hatchling"]

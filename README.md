@@ -3,15 +3,28 @@
 Small `uv`-managed utility for measuring basic latency metrics for local Ollama
 models, including time to first token.
 
+![Ollama Speedtest TUI](speedtest-screenshot.png)
+
 ## Usage
 
-Start Ollama first, then run:
+Start Ollama first, then launch the TUI:
 
 ```bash
 uv run ollama-speedtest
 ```
 
-By default, the utility benchmarks every model returned by `GET /api/tags`.
+The TUI uses a Muted Slate style based on Tuxedo: dark slate background,
+low-contrast panels, dim metadata, blue-gray accents, and a bottom mode/status
+bar. Use space to toggle models, `s` to start profiling, `r` to refresh models,
+`l` to load the latest JSON result, and `q` to quit.
+
+For the non-interactive CLI benchmark, pass `--cli`:
+
+```bash
+uv run ollama-speedtest --cli
+```
+
+By default, the CLI benchmarks every model returned by `GET /api/tags`.
 It unloads currently loaded models before each trial and unloads the tested model
 after each trial by calling Ollama generation with `keep_alive: 0`.
 Results are written to timestamped CSV and JSON files under `results/`.
@@ -19,10 +32,10 @@ Results are written to timestamped CSV and JSON files under `results/`.
 Common options:
 
 ```bash
-uv run ollama-speedtest --trials 3
-uv run ollama-speedtest --trials 3 --csv custom.csv --json custom.json
-uv run ollama-speedtest --model llama3.2:latest --model qwen2.5:latest
-uv run ollama-speedtest --prompt "Explain why repeatable benchmarks matter." --num-predict 512
+uv run ollama-speedtest --cli --trials 3
+uv run ollama-speedtest --cli --trials 3 --csv custom.csv --json custom.json
+uv run ollama-speedtest --cli --model llama3.2:latest --model qwen2.5:latest
+uv run ollama-speedtest --cli --prompt "Explain why repeatable benchmarks matter." --num-predict 512
 ```
 
 Use `--keep-loaded` if you want warm-cache measurements instead.

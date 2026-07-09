@@ -358,6 +358,16 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Do not unload models before and after each trial.",
     )
+    parser.add_argument(
+        "--tui",
+        action="store_true",
+        help="Launch the interactive TUI. This is the default.",
+    )
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="Run the non-interactive CLI benchmark instead of launching the TUI.",
+    )
     return parser.parse_args(argv)
 
 
@@ -371,6 +381,11 @@ def validate_args(args: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     validate_args(args)
+
+    if args.tui or not args.cli:
+        from .tui import run_tui
+
+        return run_tui(args)
 
     try:
         models = args.model or list_models(args.host, args.timeout)
