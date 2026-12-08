@@ -174,3 +174,5 @@ This follows Ollama's documented [model residency controls](https://docs.ollama.
   and `eval_duration`. Model loading time is not included in this rate.
 - `prompt_eval_ms` and `eval_ms`: Ollama-reported durations
 - `prompt_eval_cached_count`: cached prompt tokens, when reported by Ollama.
+
+colorscheme heavily inspired by [Tuxedo TUI](https://github.com/webstonehq/tuxedo/tree/main)
