@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from textual.widgets import Checkbox, Input, Static
+from textual.widgets import Button, Input, Static
 
 from ollama_speedtest import TrialResult, default_result_paths, main, parse_args
 from ollama_speedtest.tui import SpeedtestTUI
@@ -99,15 +99,20 @@ class TUIResultsTests(unittest.IsolatedAsyncioTestCase):
         app = SpeedtestTUI(parse_args(["--cold-start", "--num-ctx", "2048", "--seed", "17"]))
         with patch("ollama_speedtest.tui.list_models", return_value=[]):
             async with app.run_test(size=(160, 50)) as pilot:
-                self.assertTrue(app.query_one("#cold-start", Checkbox).value)
+                self.assertEqual(str(app.query_one("#cold-start", Button).label), "on")
                 app.query_one("#warmup-runs", Input).value = "0"
                 config = app._read_config()
                 self.assertTrue(config.cold_start)
                 self.assertEqual(config.num_ctx, 2048)
                 self.assertEqual(config.seed, 17)
-                app.query_one("#cold-start", Checkbox).value = False
+                await pilot.click("#cold-start")
+                self.assertEqual(str(app.query_one("#cold-start", Button).label), "off")
+                self.assertFalse(app.cold_start)
                 with self.assertRaisesRegex(ValueError, "warm-ups"):
                     app._read_config()
+                await pilot.press("enter")
+                self.assertEqual(str(app.query_one("#cold-start", Button).label), "on")
+                self.assertTrue(app._read_config().cold_start)
 
     async def test_run_saves_and_loads_history_from_selected_directory(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -20,7 +20,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.strip import Strip
 from textual.theme import Theme
-from textual.widgets import Button, Checkbox, DataTable, Input, OptionList, SelectionList, Static, TextArea
+from textual.widgets import Button, DataTable, Input, OptionList, SelectionList, Static, TextArea
 from textual.widgets._option_list import OptionDoesNotExist
 
 from . import (
@@ -276,10 +276,22 @@ class SpeedtestTUI(App[None]):
     }
 
     #cold-start {
+        width: 1fr;
+        min-width: 0;
         height: 1;
         border: none;
         padding: 0;
-        margin-bottom: 1;
+        margin: 0;
+        content-align: left middle;
+        text-align: left;
+        line-pad: 1;
+        background: #1f232b;
+        color: #c8ccd4;
+        text-style: none;
+    }
+
+    #cold-start:focus, #cold-start:hover {
+        background: #3a4150;
     }
 
     .field-row {
@@ -428,6 +440,7 @@ class SpeedtestTUI(App[None]):
         )
         self.theme = "muted-slate"
         self.args = args
+        self.cold_start = bool(self._arg("cold_start", False))
         self.results_dir = resolve_results_dir(self._arg("results_dir", None))
         self.results: list[TrialResult] = []
         self.running = False
@@ -451,10 +464,14 @@ class SpeedtestTUI(App[None]):
                 yield DataTable(id="results-table", zebra_stripes=False)
             with Vertical(id="details-pane"):
                 with Vertical(id="config"):
-                    yield Checkbox(
-                        "Cold start (include loading)",
-                        value=bool(self._arg("cold_start", False)), id="cold-start",
-                    )
+                    with Horizontal(classes="field-row"):
+                        yield Static("cold start", classes="field-label")
+                        cold_start_toggle = Button(
+                            "on" if self.cold_start else "off", id="cold-start",
+                            tooltip="Include model loading in timings. Click or press Enter to toggle.",
+                        )
+                        cold_start_toggle.active_effect_duration = 0
+                        yield cold_start_toggle
                     with Horizontal(classes="field-row"):
                         yield Static("warm-ups", classes="field-label")
                         yield Input(value=str(self._arg("warmup_runs", DEFAULT_WARMUP_RUNS)), id="warmup-runs")
@@ -653,7 +670,10 @@ class SpeedtestTUI(App[None]):
         self._set_status("LOADED", f"  {path} · {len(rows)} trial rows")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "start":
+        if event.button.id == "cold-start":
+            self.cold_start = not self.cold_start
+            event.button.label = "on" if self.cold_start else "off"
+        elif event.button.id == "start":
             self.action_start_run()
         elif event.button.id == "latest":
             self.action_load_latest()
@@ -839,7 +859,7 @@ class SpeedtestTUI(App[None]):
         temperature = self._float_input("#temperature", 0.0)
         num_ctx = self._int_input("#num-ctx", DEFAULT_NUM_CTX)
         warmup_runs = self._int_input("#warmup-runs", DEFAULT_WARMUP_RUNS)
-        cold_start = self.query_one("#cold-start", Checkbox).value
+        cold_start = self.cold_start
         if trials < 1:
             raise ValueError("trials must be at least 1")
         if num_predict < 1:

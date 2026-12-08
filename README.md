@@ -85,7 +85,8 @@ uv run ollama-speedtest --cli --trials 3 --cold-start
 uv run ollama-speedtest --cli --num-ctx 4096 --seed 0
 ```
 
-The TUI has a cold-start checkbox and fields for warm-up count and context size.
+The TUI has a `cold start` on/off field and fields for warm-up count and context
+size. Click the on/off value or focus it and press Enter to toggle cold starts.
 Warm-up progress is shown but excluded from scores. Model order rotates between
 trial rounds to distribute order effects. Every model receives an explicit
 context size (default 4096) and generation seed (default 0); model-specific
