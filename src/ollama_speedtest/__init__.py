@@ -9,10 +9,11 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from types import SimpleNamespace
+from typing import Any, Callable, Iterable
 
 from platformdirs import user_data_path
 
@@ -20,6 +21,9 @@ from platformdirs import user_data_path
 DEFAULT_HOST = "http://127.0.0.1:11434"
 DEFAULT_PROMPT = "Write one short sentence about measuring software performance."
 DEFAULT_NUM_PREDICT = 512
+DEFAULT_NUM_CTX = 4096
+DEFAULT_WARMUP_RUNS = 1
+WARMUP_PROMPT = "List the integers from one to one hundred, spelling out each number in words."
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,9 @@ class TrialResult:
     eval_ms: float | None
     tokens_per_second: float | None
     error: str | None = None
+    load_ms: float | None = None
+    benchmark_mode: str = "legacy"
+    prompt_eval_cached_count: int | None = None
 
 
 def request_json(
@@ -84,12 +91,7 @@ def list_models(host: str, timeout: float) -> list[str]:
 
 
 def loaded_models(host: str, timeout: float) -> list[str]:
-    try:
-        body = request_json(host, "/api/ps", timeout=timeout)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return []
-        raise
+    body = request_json(host, "/api/ps", timeout=timeout)
     return sorted(model["name"] for model in body.get("models", []) if "name" in model)
 
 
@@ -112,6 +114,13 @@ def unload_loaded_models(host: str, timeout: float, quiet: bool = False) -> None
         if not quiet:
             print(f"unloading already-loaded model: {model}", file=sys.stderr)
         unload_model(host, model, timeout)
+    # Unloading can finish asynchronously. Do not start loading the next model
+    # until Ollama confirms that the previous runners have gone away.
+    deadline = time.monotonic() + timeout
+    while loaded_models(host, max(0.001, deadline - time.monotonic())):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Timed out waiting for Ollama to unload models")
+        time.sleep(0.1)
 
 
 def benchmark_trial(
@@ -122,6 +131,8 @@ def benchmark_trial(
     timeout: float,
     num_predict: int,
     temperature: float,
+    num_ctx: int = DEFAULT_NUM_CTX,
+    seed: int = 0,
 ) -> TrialResult:
     payload: dict[str, Any] = {
         "model": model,
@@ -131,6 +142,8 @@ def benchmark_trial(
         "options": {
             "num_predict": num_predict,
             "temperature": temperature,
+            "num_ctx": num_ctx,
+            "seed": seed,
         },
     }
 
@@ -139,8 +152,10 @@ def benchmark_trial(
     final: dict[str, Any] = {}
 
     for received_at, chunk in stream_generate(host, payload, timeout):
+        if chunk.get("error"):
+            raise RuntimeError(str(chunk["error"]))
         if first_token_at is None and (
-            chunk.get("response") or chunk.get("thinking") or not chunk.get("done")
+            chunk.get("response") or chunk.get("thinking")
         ):
             first_token_at = received_at
         if chunk.get("done"):
@@ -148,6 +163,10 @@ def benchmark_trial(
             break
 
     end = time.perf_counter()
+    if not final:
+        raise RuntimeError("Ollama stream ended without a final response")
+    if first_token_at is None:
+        raise RuntimeError("Ollama returned no generated tokens")
     total_ms = (end - start) * 1000.0
     ttft_ms = None if first_token_at is None else (first_token_at - start) * 1000.0
 
@@ -168,7 +187,64 @@ def benchmark_trial(
         prompt_eval_ms=ns_to_ms(prompt_eval_duration_ns),
         eval_ms=ns_to_ms(eval_duration_ns),
         tokens_per_second=tokens_per_second,
+        load_ms=ns_to_ms(final.get("load_duration")),
+        prompt_eval_cached_count=final.get("prompt_eval_cached_count"),
     )
+
+
+def run_benchmarks(
+    models: list[str],
+    config: argparse.Namespace | SimpleNamespace,
+    progress: Callable[[str], None] = lambda message: None,
+) -> Iterable[TrialResult]:
+    """Use the same isolation, warm-up and cleanup policy for CLI and TUI."""
+    if not models:
+        return
+    mode = "cold" if config.cold_start else "warm"
+    for trial in range(1, config.trials + 1):
+        # Rotate which model goes first to distribute order effects across rounds.
+        offset = (trial - 1) % len(models)
+        ordered = models[offset:] + models[:offset]
+        for index, model in enumerate(ordered):
+            phase = "unloading models"
+            result = None
+            try:
+                progress(f"{model} trial {trial}/{config.trials}: {phase}")
+                unload_loaded_models(config.host, config.timeout, quiet=True)
+                kwargs = dict(
+                    host=config.host, model=model, trial=trial,
+                    timeout=config.timeout, num_predict=config.num_predict,
+                    temperature=config.temperature, num_ctx=config.num_ctx, seed=config.seed,
+                )
+                if not config.cold_start:
+                    for warmup in range(config.warmup_runs):
+                        phase = f"warm-up {warmup + 1}/{config.warmup_runs} (not scored)"
+                        progress(f"{model} trial {trial}/{config.trials}: {phase}")
+                        # A separate prompt avoids priming the exact measured prompt.
+                        # Reinitializing each trial avoids reusing a previous runner.
+                        benchmark_trial(prompt=WARMUP_PROMPT, **kwargs)
+                phase = f"measuring {mode} inference"
+                progress(f"{model} trial {trial}/{config.trials}: {phase}")
+                result = benchmark_trial(prompt=config.prompt, **kwargs)
+                result = replace(result, benchmark_mode=mode)
+            except (OSError, ValueError, RuntimeError) as exc:
+                result = TrialResult(
+                    model=model, trial=trial, prompt_eval_count=None, eval_count=None,
+                    ttft_ms=None, total_ms=0, prompt_eval_ms=None, eval_ms=None,
+                    tokens_per_second=None, error=f"{phase}: {exc}", benchmark_mode=mode,
+                )
+            finally:
+                last = trial == config.trials and index == len(ordered) - 1
+                if not (config.keep_loaded and last and result is not None and result.error is None):
+                    try:
+                        unload_loaded_models(config.host, config.timeout, quiet=True)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        if result is not None:
+                            message = f"cleanup failed: {exc}"
+                            result = replace(
+                                result, error=f"{result.error}; {message}" if result.error else message
+                            )
+            yield result
 
 
 def ns_to_ms(value: Any) -> float | None:
@@ -217,6 +293,8 @@ def summarize_results(results: list[TrialResult]) -> dict[str, dict[str, Any]]:
         "tokens_per_second",
         "prompt_eval_ms",
         "eval_ms",
+        "load_ms",
+        "prompt_eval_cached_count",
         "prompt_eval_count",
         "eval_count",
     ]
@@ -291,6 +369,9 @@ def write_csv(path: str, results: list[TrialResult]) -> None:
         "prompt_eval_ms",
         "eval_ms",
         "tokens_per_second",
+        "load_ms",
+        "benchmark_mode",
+        "prompt_eval_cached_count",
         "error",
     ]
     with open(path, "w", newline="", encoding="utf-8") as handle:
@@ -317,6 +398,13 @@ def write_json(
             "num_predict": args.num_predict,
             "temperature": args.temperature,
             "keep_loaded": args.keep_loaded,
+            "benchmark_mode": "cold" if args.cold_start else "warm",
+            "warmup_runs": 0 if args.cold_start else args.warmup_runs,
+            "warmup_prompt": None if args.cold_start else WARMUP_PROMPT,
+            "num_ctx": args.num_ctx,
+            "seed": args.seed,
+            "model_order": "rotate each trial round",
+            "isolation": "unload all models before each trial",
         },
         "summary": summarize_results(results),
         "results": [asdict(result) for result in results],
@@ -358,6 +446,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature. Default: 0")
     parser.add_argument(
+        "--num-ctx", type=int, default=DEFAULT_NUM_CTX,
+        help=f"Context window for every model. Default: {DEFAULT_NUM_CTX}",
+    )
+    parser.add_argument("--seed", type=int, default=0, help="Generation seed for every request. Default: 0")
+    parser.add_argument(
+        "--cold-start", action="store_true",
+        help="Include model loading in timed requests; skip warm-up. Default: warmed inference.",
+    )
+    parser.add_argument(
+        "--warmup-runs", type=int, default=DEFAULT_WARMUP_RUNS,
+        help="Unscored generation requests before each warm trial. Default: 1; ignored for cold starts.",
+    )
+    parser.add_argument(
         "--results-dir",
         help="Directory for saved results and TUI history. Defaults to OLLAMA_SPEEDTEST_RESULTS_DIR "
         "or the platform's user data directory under ollama-speedtest/results.",
@@ -377,7 +478,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--keep-loaded",
         action="store_true",
-        help="Do not unload models before and after each trial.",
+        help="Leave the final model loaded after the run. Models are still isolated before each trial.",
     )
     parser.add_argument(
         "--tui",
@@ -399,6 +500,12 @@ def validate_args(args: argparse.Namespace) -> None:
         raise SystemExit("--trials must be at least 1")
     if args.num_predict < 1:
         raise SystemExit("--num-predict must be at least 1")
+    if args.num_ctx < 1:
+        raise SystemExit("--num-ctx must be at least 1")
+    if not args.cold_start and args.warmup_runs < 1:
+        raise SystemExit("--warmup-runs must be at least 1 (use --cold-start to skip warm-up)")
+    if args.timeout <= 0:
+        raise SystemExit("--timeout must be greater than 0")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -424,53 +531,22 @@ def main(argv: list[str] | None = None) -> int:
     csv_path = args.csv or default_csv
     json_path = args.json or default_json
 
+    mode = "cold (includes loading)" if args.cold_start else "warm (loading and warm-up excluded)"
+    print(f"Benchmark mode: {mode}", file=sys.stderr)
     results: list[TrialResult] = []
-    for model in models:
-        for trial in range(1, args.trials + 1):
-            print(f"benchmarking {model} trial {trial}/{args.trials}", file=sys.stderr)
-            try:
-                if not args.keep_loaded:
-                    unload_loaded_models(args.host, args.timeout, quiet=True)
-                result = benchmark_trial(
-                    host=args.host,
-                    model=model,
-                    trial=trial,
-                    prompt=args.prompt,
-                    timeout=args.timeout,
-                    num_predict=args.num_predict,
-                    temperature=args.temperature,
-                )
-                print(
-                    f"{model} trial {trial}: "
-                    f"ttft={fmt_ms(result.ttft_ms)} "
-                    f"total={fmt_ms(result.total_ms)} "
-                    f"tok/s={fmt_rate(result.tokens_per_second)}",
-                    file=sys.stderr,
-                )
-                results.append(result)
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-                message = str(exc)
-                print(f"{model} trial {trial} failed: {message}", file=sys.stderr)
-                results.append(
-                    TrialResult(
-                        model=model,
-                        trial=trial,
-                        prompt_eval_count=None,
-                        eval_count=None,
-                        ttft_ms=None,
-                        total_ms=0,
-                        prompt_eval_ms=None,
-                        eval_ms=None,
-                        tokens_per_second=None,
-                        error=message,
-                    )
-                )
-            finally:
-                if not args.keep_loaded:
-                    try:
-                        unload_model(args.host, model, args.timeout)
-                    except urllib.error.URLError as exc:
-                        print(f"warning: failed to unload {model}: {exc}", file=sys.stderr)
+    for result in run_benchmarks(models, args, lambda message: print(message, file=sys.stderr)):
+        if result.error:
+            print(f"{result.model} trial {result.trial} failed: {result.error}", file=sys.stderr)
+        else:
+            print(
+                f"{result.model} trial {result.trial}: "
+                f"ttft={fmt_ms(result.ttft_ms)} "
+                f"load={fmt_ms(result.load_ms)} "
+                f"total={fmt_ms(result.total_ms)} "
+                f"tok/s={fmt_rate(result.tokens_per_second)}",
+                file=sys.stderr,
+            )
+        results.append(result)
 
     print_summary(results)
     for path in {csv_path, json_path}:

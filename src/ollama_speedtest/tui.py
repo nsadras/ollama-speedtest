@@ -20,24 +20,25 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.strip import Strip
 from textual.theme import Theme
-from textual.widgets import Button, DataTable, Input, OptionList, SelectionList, Static, TextArea
+from textual.widgets import Button, Checkbox, DataTable, Input, OptionList, SelectionList, Static, TextArea
 from textual.widgets._option_list import OptionDoesNotExist
 
 from . import (
     DEFAULT_HOST,
+    DEFAULT_NUM_CTX,
     DEFAULT_NUM_PREDICT,
     DEFAULT_PROMPT,
+    DEFAULT_WARMUP_RUNS,
     TrialResult,
-    benchmark_trial,
     default_result_paths,
     fmt_ms,
     fmt_rate,
     list_models,
     parse_args,
     resolve_results_dir,
+    run_benchmarks,
     summarize_results,
-    unload_loaded_models,
-    unload_model,
+    validate_args,
     write_csv,
     write_json,
 )
@@ -105,8 +106,8 @@ class SpeedtestTUI(App[None]):
         ("s", "start_run", "start"),
         ("l", "load_latest", "latest"),
     ]
-    RESULT_COLUMNS = ("model", "trial", "ttft", "total", "tok/s", "prompt", "eval", "status")
-    SORTABLE_RESULT_COLUMNS = {"ttft", "total", "tok/s", "prompt", "eval"}
+    RESULT_COLUMNS = ("model", "trial", "mode", "ttft", "load", "total", "tok/s", "prompt", "eval", "status")
+    SORTABLE_RESULT_COLUMNS = {"ttft", "load", "total", "tok/s", "prompt", "eval"}
 
     CSS = """
     Screen {
@@ -272,6 +273,13 @@ class SpeedtestTUI(App[None]):
 
     #config {
         height: auto;
+    }
+
+    #cold-start {
+        height: 1;
+        border: none;
+        padding: 0;
+        margin-bottom: 1;
     }
 
     .field-row {
@@ -443,6 +451,16 @@ class SpeedtestTUI(App[None]):
                 yield DataTable(id="results-table", zebra_stripes=False)
             with Vertical(id="details-pane"):
                 with Vertical(id="config"):
+                    yield Checkbox(
+                        "Cold start (include loading)",
+                        value=bool(self._arg("cold_start", False)), id="cold-start",
+                    )
+                    with Horizontal(classes="field-row"):
+                        yield Static("warm-ups", classes="field-label")
+                        yield Input(value=str(self._arg("warmup_runs", DEFAULT_WARMUP_RUNS)), id="warmup-runs")
+                    with Horizontal(classes="field-row"):
+                        yield Static("context", classes="field-label")
+                        yield Input(value=str(self._arg("num_ctx", DEFAULT_NUM_CTX)), id="num-ctx")
                     with Horizontal(classes="field-row"):
                         yield Static("host", classes="field-label")
                         yield Input(
@@ -641,46 +659,11 @@ class SpeedtestTUI(App[None]):
             self.action_load_latest()
 
     def _run_profile(self, models: list[str], config: SimpleNamespace) -> None:
-        for model in models:
-            for trial in range(1, config.trials + 1):
-                self._from_thread(
-                    self._set_status,
-                    "RUNNING",
-                    f"  profiling {model} · trial {trial}/{config.trials}",
-                )
-                try:
-                    if not config.keep_loaded:
-                        unload_loaded_models(config.host, config.timeout, quiet=True)
-                    result = benchmark_trial(
-                        host=config.host,
-                        model=model,
-                        trial=trial,
-                        prompt=config.prompt,
-                        timeout=config.timeout,
-                        num_predict=config.num_predict,
-                        temperature=config.temperature,
-                    )
-                except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-                    result = TrialResult(
-                        model=model,
-                        trial=trial,
-                        prompt_eval_count=None,
-                        eval_count=None,
-                        ttft_ms=None,
-                        total_ms=0,
-                        prompt_eval_ms=None,
-                        eval_ms=None,
-                        tokens_per_second=None,
-                        error=str(exc),
-                    )
-                finally:
-                    if not config.keep_loaded:
-                        try:
-                            unload_model(config.host, model, config.timeout)
-                        except urllib.error.URLError:
-                            pass
+        def progress(message: str) -> None:
+            self._from_thread(self._set_status, "RUNNING", f"  {message}")
 
-                self._from_thread(self._record_result, result, models)
+        for result in run_benchmarks(models, config, progress):
+            self._from_thread(self._record_result, result, models)
 
         self._from_thread(self._finish_run, models, config)
 
@@ -711,7 +694,9 @@ class SpeedtestTUI(App[None]):
         self.query_one("#results-table", DataTable).add_row(
             result.model,
             str(result.trial),
+            result.benchmark_mode,
             fmt_ms(result.ttft_ms),
+            fmt_ms(result.load_ms),
             fmt_ms(result.total_ms),
             fmt_rate(result.tokens_per_second),
             fmt_ms(result.prompt_eval_ms),
@@ -733,7 +718,7 @@ class SpeedtestTUI(App[None]):
     def _sort_value(self, column: str, value: Any) -> tuple[int, float | str]:
         if isinstance(value, str) and value == "n/a":
             return (1, 0.0)
-        if column in {"ttft", "total", "prompt", "eval"}:
+        if column in {"ttft", "load", "total", "prompt", "eval"}:
             try:
                 return (0, float(value))
             except (TypeError, ValueError):
@@ -820,6 +805,8 @@ class SpeedtestTUI(App[None]):
             return "No results yet."
 
         lines = []
+        modes = ", ".join(sorted({result.benchmark_mode for result in results}))
+        lines.append(f"Mode: {modes}")
         if path is not None:
             lines.append(str(path))
             lines.append("")
@@ -836,6 +823,7 @@ class SpeedtestTUI(App[None]):
                 f"ttft {fmt_ms(ttft)} ms"
             )
             lines.append(f"  total {fmt_ms(total)} ms · tok/s {fmt_rate(tps)}")
+            lines.append(f"  load {fmt_ms(metrics['load_ms']['mean'])} ms")
         if any(result.error for result in results):
             lines.append("")
             lines.append("Errors")
@@ -849,12 +837,19 @@ class SpeedtestTUI(App[None]):
         num_predict = self._int_input("#num-predict", DEFAULT_NUM_PREDICT)
         timeout = self._float_input("#timeout", 600.0)
         temperature = self._float_input("#temperature", 0.0)
+        num_ctx = self._int_input("#num-ctx", DEFAULT_NUM_CTX)
+        warmup_runs = self._int_input("#warmup-runs", DEFAULT_WARMUP_RUNS)
+        cold_start = self.query_one("#cold-start", Checkbox).value
         if trials < 1:
             raise ValueError("trials must be at least 1")
         if num_predict < 1:
             raise ValueError("num_predict must be at least 1")
         if timeout <= 0:
             raise ValueError("timeout must be greater than 0")
+        if num_ctx < 1:
+            raise ValueError("context must be at least 1")
+        if not cold_start and warmup_runs < 1:
+            raise ValueError("warm-ups must be at least 1 (select cold start to skip)")
         return SimpleNamespace(
             host=self.query_one("#host", Input).value.strip() or DEFAULT_HOST,
             trials=trials,
@@ -863,6 +858,10 @@ class SpeedtestTUI(App[None]):
             num_predict=num_predict,
             temperature=temperature,
             keep_loaded=bool(self._arg("keep_loaded", False)),
+            cold_start=cold_start,
+            warmup_runs=warmup_runs,
+            num_ctx=num_ctx,
+            seed=self._arg("seed", 0),
         )
 
     def _int_input(self, selector: str, default: int) -> int:
@@ -905,5 +904,6 @@ def run_tui(args: argparse.Namespace | None = None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    validate_args(args)
     run_tui(args)
     return 0

@@ -6,10 +6,11 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from textual.widgets import Static
+from textual.widgets import Checkbox, Input, Static
 
 from ollama_speedtest import TrialResult, default_result_paths, main, parse_args
 from ollama_speedtest.tui import SpeedtestTUI
@@ -77,6 +78,7 @@ class ResultsTests(unittest.TestCase):
                 if override:
                     argv += ["--csv", "exports/custom.csv", "--json", "exports/custom.json"]
                 with patch("ollama_speedtest.benchmark_trial", return_value=RESULT), \
+                        patch("ollama_speedtest.unload_loaded_models"), \
                         contextlib.redirect_stdout(io.StringIO()), \
                         contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(main(argv), 0)
@@ -93,6 +95,20 @@ class ResultsTests(unittest.TestCase):
 
 
 class TUIResultsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cold_start_controls_reach_benchmark_config(self):
+        app = SpeedtestTUI(parse_args(["--cold-start", "--num-ctx", "2048", "--seed", "17"]))
+        with patch("ollama_speedtest.tui.list_models", return_value=[]):
+            async with app.run_test(size=(160, 50)) as pilot:
+                self.assertTrue(app.query_one("#cold-start", Checkbox).value)
+                app.query_one("#warmup-runs", Input).value = "0"
+                config = app._read_config()
+                self.assertTrue(config.cold_start)
+                self.assertEqual(config.num_ctx, 2048)
+                self.assertEqual(config.seed, 17)
+                app.query_one("#cold-start", Checkbox).value = False
+                with self.assertRaisesRegex(ValueError, "warm-ups"):
+                    app._read_config()
+
     async def test_run_saves_and_loads_history_from_selected_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary) / "history"
@@ -100,7 +116,8 @@ class TUIResultsTests(unittest.IsolatedAsyncioTestCase):
                 "--results-dir", str(directory), "--keep-loaded", "--model", "test-model"
             ]))
             with patch("ollama_speedtest.tui.list_models", return_value=["test-model"]), \
-                    patch("ollama_speedtest.tui.benchmark_trial", return_value=RESULT):
+                    patch("ollama_speedtest.benchmark_trial", return_value=RESULT), \
+                    patch("ollama_speedtest.unload_loaded_models"):
                 async with app.run_test(size=(160, 50)) as pilot:
                     self.assertEqual(app.result_files, [])
                     self.assertIn(str(directory), str(app.query_one("#results-directory", Static).render()))
@@ -117,7 +134,7 @@ class TUIResultsTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(Path(app.json_path), app.result_files[0])
                     app.results = []
                     app.action_load_latest()
-                    self.assertEqual(app.results, [RESULT])
+                    self.assertEqual(app.results, [replace(RESULT, benchmark_mode="warm")])
 
 
 if __name__ == "__main__":

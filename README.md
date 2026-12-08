@@ -54,12 +54,73 @@ uv run ollama-speedtest --cli --model llama3.2:latest --model qwen2.5:latest
 uv run ollama-speedtest --cli --prompt "Explain why repeatable benchmarks matter." --num-predict 512
 ```
 
-Use `--keep-loaded` if you want warm-cache measurements instead.
+## Benchmark methodology
+
+The default measures **warmed inference**. Before every scored trial, the tool:
+
+1. Unloads resident Ollama models and waits until `/api/ps` reports none.
+2. Runs one unscored generation request to load the selected model and exercise
+   inference. It uses a separate warm-up prompt and the same context size,
+   generation limit, temperature, and seed as the scored request.
+3. Immediately times the benchmark prompt, keeping the model resident between
+   warm-up and measurement.
+4. Unloads the model after the trial.
+
+The CLI and TUI use the same procedure. Each trial starts with a new runner so
+later trials do not simply inherit the previous trial's in-memory prompt cache.
+Warm-up and model loading are outside the measured request. The warm-up prompt
+differs from the benchmark prompt to avoid deliberately pre-caching the measured
+input; model templates may still share cached prefixes. When Ollama reports
+`prompt_eval_cached_count`, it is preserved in the result files.
+
+Use `--cold-start` to skip warm-up and include model loading in TTFT and total
+time. This measures a request to an unloaded model, **not a cold OS/disk cache or
+a freshly started Ollama server**. Filesystem caches, persistent backend caches,
+GPU power state, and background activity can still affect results.
+
+```bash
+uv run ollama-speedtest --cli --trials 3
+uv run ollama-speedtest --cli --trials 3 --warmup-runs 2
+uv run ollama-speedtest --cli --trials 3 --cold-start
+uv run ollama-speedtest --cli --num-ctx 4096 --seed 0
+```
+
+The TUI has a cold-start checkbox and fields for warm-up count and context size.
+Warm-up progress is shown but excluded from scores. Model order rotates between
+trial rounds to distribute order effects. Every model receives an explicit
+context size (default 4096) and generation seed (default 0); model-specific
+templates and other model defaults still apply. Choose a context large enough
+for your prompt and intended output.
+
+`--keep-loaded` now only leaves the **final successful model** resident after the
+run. It does not bypass isolation or warm-up. This replaces the old behavior,
+which could mix a cold first request with subsequent cached requests and leave
+other models occupying memory.
+
+For comparisons, use several trials and an otherwise idle Ollama instance:
+benchmarking unloads its resident models. A sufficiently long prompt/response is
+more useful for stable throughput than the default one-sentence smoke test.
+`--num-predict` is a maximum; models may stop earlier. Compare output token counts
+as well as tok/s, and check `ollama ps` for CPU/GPU placement when a model is much
+slower than expected. Warm-up reduces startup effects but cannot guarantee
+identical clocks, thermals, or memory placement across differently sized models.
+
+JSON metadata records the mode, warm-up settings, context size, seed, and ordering
+policy. CSV and JSON rows include the mode and loading time. Older saved runs
+remain readable and are labeled `legacy` because they lack this methodology.
+
+This follows Ollama's documented [model residency controls](https://docs.ollama.com/faq#how-do-i-keep-a-model-loaded-in-memory-or-make-it-unload-immediately),
+[timing fields](https://docs.ollama.com/api/generate), and the general practice of
+[warming up inference before timing](https://docs.pytorch.org/docs/stable/benchmark_utils.html).
 
 ## Metrics
 
-- `ttft_ms`: wall-clock time from request start until the first streamed response token.
+- `ttft_ms`: wall-clock time from measured request start until the first nonempty
+  response or thinking token. Empty stream messages are ignored.
 - `total_ms`: wall-clock time from request start until Ollama reports the generation is done.
+- `load_ms`: Ollama-reported loading duration for the measured request; normally
+  small in warm mode and included in TTFT/total in cold mode.
 - `tokens_per_second`: generated token throughput derived from Ollama's `eval_count`
-  and `eval_duration`.
+  and `eval_duration`. Model loading time is not included in this rate.
 - `prompt_eval_ms` and `eval_ms`: Ollama-reported durations
+- `prompt_eval_cached_count`: cached prompt tokens, when reported by Ollama.
