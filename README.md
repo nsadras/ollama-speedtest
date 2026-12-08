@@ -5,7 +5,56 @@ models.
 
 ![Ollama Speedtest TUI](speedtest-screenshot.png)
 
+## Installation
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then install
+Ollama Speedtest as a command you can run from any directory:
+
+```bash
+uv tool install git+https://github.com/nsadras/ollama-speedtest.git
+```
+
+If you already have this repository checked out, install your local copy instead
+by running this once from the repository directory:
+
+```bash
+uv tool install .
+```
+
+uv installs the command for your user account in an isolated environment. No
+virtualenv activation or `sudo` is needed. If your shell cannot find the command,
+add uv's executable directory to your `PATH`:
+
+```bash
+uv tool update-shell
+```
+
+Open a new terminal afterward. With Ollama running and a model installed, launch
+the TUI or CLI from any directory:
+
+```bash
+ollama-speedtest
+ollama-speedtest --cli --trials 3
+```
+
+For development, use an editable install so source changes are picked up without
+reinstalling:
+
+```bash
+uv tool install --editable /absolute/path/to/ollama-speedtest
+```
+
+Keep the repository at that path. Rerun the install command if dependencies or
+command entry points change. To remove the installed tool:
+
+```bash
+uv tool uninstall ollama-speedtest
+```
+
 ## Usage
+
+The examples below use `uv run` from the repository directory. After installing
+with `uv tool`, use `ollama-speedtest` directly with the same options.
 
 Start Ollama first, then launch the TUI:
 
