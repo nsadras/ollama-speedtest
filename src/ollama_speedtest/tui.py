@@ -34,6 +34,7 @@ from . import (
     fmt_rate,
     list_models,
     parse_args,
+    resolve_results_dir,
     summarize_results,
     unload_loaded_models,
     unload_model,
@@ -177,6 +178,10 @@ class SpeedtestTUI(App[None]):
     .hint {
         height: 1;
         color: #6b7280;
+    }
+
+    #results-directory {
+        height: auto;
     }
 
     #model-list {
@@ -415,6 +420,7 @@ class SpeedtestTUI(App[None]):
         )
         self.theme = "muted-slate"
         self.args = args
+        self.results_dir = resolve_results_dir(self._arg("results_dir", None))
         self.results: list[TrialResult] = []
         self.running = False
         self.worker: threading.Thread | None = None
@@ -485,6 +491,9 @@ class SpeedtestTUI(App[None]):
                         yield Button("Start", id="start")
                         yield Button("Latest", id="latest")
                 yield Static(" RESULTS", classes="pane-title")
+                yield Static(
+                    str(self.results_dir), id="results-directory", classes="hint", markup=False
+                )
                 yield Static("enter loads · l latest", classes="hint")
                 yield OptionList(id="results-picker", compact=True)
                 yield Static(" DETAILS", classes="pane-title")
@@ -549,7 +558,7 @@ class SpeedtestTUI(App[None]):
 
         self.running = True
         self.results = []
-        default_csv, default_json = default_result_paths()
+        default_csv, default_json = default_result_paths(results_dir=self.results_dir)
         self.csv_path = self._arg("csv", None) or default_csv
         self.json_path = self._arg("json", None) or default_json
         table = self.query_one("#results-table", DataTable)
@@ -591,7 +600,7 @@ class SpeedtestTUI(App[None]):
 
         self._refresh_result_picker()
         if not self.result_files:
-            self._set_status("EMPTY", "  no results/results-*.json files found")
+            self._set_status("EMPTY", f"  no results-*.json files found in {self.results_dir}")
             return
 
         self._load_result_file(self.result_files[0])
@@ -742,7 +751,7 @@ class SpeedtestTUI(App[None]):
 
     def _refresh_result_picker(self, selected: Path | None = None) -> None:
         picker = self.query_one("#results-picker", OptionList)
-        files = sorted(Path("results").glob("results-*.json"), reverse=True)
+        files = sorted(self.results_dir.glob("results-*.json"), reverse=True)
         self.result_files = files
         picker.clear_options()
         if not files:
@@ -752,7 +761,7 @@ class SpeedtestTUI(App[None]):
         picker.add_options(self._result_file_label(path) for path in files)
         if selected is not None:
             try:
-                picker.highlighted = files.index(selected)
+                picker.highlighted = files.index(selected.resolve())
             except ValueError:
                 picker.highlighted = 0
         else:

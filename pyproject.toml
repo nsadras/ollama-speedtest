@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Measure basic Ollama model latency metrics, including time to first token."
 requires-python = ">=3.11"
 dependencies = [
+    "platformdirs>=4.0",
     "textual>=8.2.8",
 ]
 

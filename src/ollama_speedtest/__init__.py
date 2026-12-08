@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import statistics
 import sys
 import time
@@ -12,6 +13,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+
+from platformdirs import user_data_path
 
 
 DEFAULT_HOST = "http://127.0.0.1:11434"
@@ -323,9 +326,18 @@ def write_json(
         handle.write("\n")
 
 
-def default_result_paths(now: datetime | None = None) -> tuple[str, str]:
+def resolve_results_dir(directory: str | Path | None = None) -> Path:
+    directory = directory or os.environ.get("OLLAMA_SPEEDTEST_RESULTS_DIR")
+    if directory is None or directory == "":
+        directory = user_data_path("ollama-speedtest", appauthor=False) / "results"
+    return Path(directory).expanduser().resolve()
+
+
+def default_result_paths(
+    now: datetime | None = None, *, results_dir: str | Path | None = None
+) -> tuple[str, str]:
     timestamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
-    stem = Path("results") / f"results-{timestamp}"
+    stem = resolve_results_dir(results_dir) / f"results-{timestamp}"
     return f"{stem}.csv", f"{stem}.json"
 
 
@@ -346,12 +358,21 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature. Default: 0")
     parser.add_argument(
+        "--results-dir",
+        help="Directory for saved results and TUI history. Defaults to OLLAMA_SPEEDTEST_RESULTS_DIR "
+        "or the platform's user data directory under ollama-speedtest/results.",
+    )
+    parser.add_argument(
         "--csv",
-        help="Path to write per-trial results as CSV. Default: results/results-[datetime].csv",
+        type=os.path.expanduser,
+        help="Explicit CSV output path (relative to the working directory). "
+        "Default: results-[datetime].csv in the results directory.",
     )
     parser.add_argument(
         "--json",
-        help="Path to write results, metadata, and summary stats as JSON. Default: results/results-[datetime].json",
+        type=os.path.expanduser,
+        help="Explicit JSON output path (relative to the working directory). "
+        "Default: results-[datetime].json in the results directory.",
     )
     parser.add_argument(
         "--keep-loaded",
@@ -368,7 +389,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Run the non-interactive CLI benchmark instead of launching the TUI.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.results_dir = resolve_results_dir(args.results_dir)
+    return args
 
 
 def validate_args(args: argparse.Namespace) -> None:
@@ -397,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         print("No Ollama models found. Install one with `ollama pull <model>` first.", file=sys.stderr)
         return 1
 
-    default_csv, default_json = default_result_paths()
+    default_csv, default_json = default_result_paths(results_dir=args.results_dir)
     csv_path = args.csv or default_csv
     json_path = args.json or default_json
 

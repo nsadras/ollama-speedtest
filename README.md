@@ -19,7 +19,31 @@ For the non-interactive CLI benchmark, pass `--cli`:
 uv run ollama-speedtest --cli
 ```
 
-Results are written to timestamped CSV and JSON files under `results/`.
+Results are written to timestamped CSV and JSON files in your user data directory:
+
+- Linux: `~/.local/share/ollama-speedtest/results/` (or
+  `$XDG_DATA_HOME/ollama-speedtest/results/` when set).
+- macOS: `~/Library/Application Support/ollama-speedtest/results/`.
+- Windows: `%LOCALAPPDATA%\ollama-speedtest\results\`.
+
+The TUI displays the active directory and loads saved history from it, regardless
+of where you launch the program. Override it for a single invocation with
+`--results-dir`, or set `OLLAMA_SPEEDTEST_RESULTS_DIR` for a persistent preference:
+
+```bash
+uv run ollama-speedtest --results-dir ./results
+export OLLAMA_SPEEDTEST_RESULTS_DIR="$HOME/.ollama-speedtest/results"
+```
+
+`--results-dir` takes precedence over the environment variable. The directory is
+created when results are saved. Existing repo-local results are not moved; use
+`--results-dir ./results` from the repo to view them, or move them to the new
+directory yourself.
+
+`--csv` and `--json` override individual output paths without changing the history
+directory. Relative paths are resolved from your current working directory, and
+`~` is expanded. The history picker lists `results-*.json` files in the active
+results directory.
 
 example CLI options:
 

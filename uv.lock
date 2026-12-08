@@ -57,11 +57,15 @@ name = "ollama-speedtest"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "platformdirs" },
     { name = "textual" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "textual", specifier = ">=8.2.8" }]
+requires-dist = [
+    { name = "platformdirs", specifier = ">=4.0" },
+    { name = "textual", specifier = ">=8.2.8" },
+]
 
 [[package]]
 name = "platformdirs"
