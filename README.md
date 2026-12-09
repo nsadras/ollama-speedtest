@@ -1,13 +1,13 @@
 # Ollama Speedtest
 
-Small `uv`-managed utility for measuring basic latency metrics for local Ollama
+A lightweight utility for measuring basic latency metrics for local Ollama
 models.
 
 ![Ollama Speedtest TUI](https://raw.githubusercontent.com/nsadras/ollama-speedtest/main/speedtest-screenshot.png)
 
 ## Installation
 
-Install with uv [uv](https://docs.astral.sh/uv/getting-started/installation/):
+Install with [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
 uv tool install ollama-speedtest
