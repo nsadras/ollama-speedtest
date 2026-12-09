@@ -57,7 +57,8 @@ class ResultsTests(unittest.TestCase):
             "--results-dir", "~/benchmarks", "--csv", "~/custom.csv", "--json", "custom.json"
         ])
         self.assertEqual(args.results_dir, (Path.home() / "benchmarks").resolve())
-        self.assertEqual(args.csv, str(Path.home() / "custom.csv"))
+        # Windows expanduser can preserve forward slashes after the home directory.
+        self.assertEqual(Path(args.csv), Path.home() / "custom.csv")
         self.assertEqual(args.json, "custom.json")
 
     def test_timestamped_names(self):
