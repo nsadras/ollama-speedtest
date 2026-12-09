@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sys
 import threading
-import urllib.error
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -18,6 +19,7 @@ os.environ.setdefault("TEXTUAL_COLOR_SYSTEM", "truecolor")
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.message import Message
 from textual.strip import Strip
 from textual.theme import Theme
 from textual.widgets import Button, DataTable, Input, OptionList, SelectionList, Static, TextArea
@@ -38,6 +40,7 @@ from . import (
     resolve_results_dir,
     run_benchmarks,
     summarize_results,
+    unload_loaded_models,
     validate_args,
     write_csv,
     write_json,
@@ -64,6 +67,26 @@ MUTED = {
     "context": "#c89a6e",
     "done": "#5a6270",
 }
+
+
+class ProfileProgress(Message):
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.text = text
+
+
+class TrialCompleted(Message):
+    def __init__(self, result: TrialResult, models: list[str]) -> None:
+        super().__init__()
+        self.result = result
+        self.models = models
+
+
+class ProfileFinished(Message):
+    def __init__(self, status: str, error: str | None) -> None:
+        super().__init__()
+        self.status = status
+        self.error = error
 
 
 class DotSelectionList(SelectionList[str]):
@@ -445,6 +468,9 @@ class SpeedtestTUI(App[None]):
         self.results: list[TrialResult] = []
         self.running = False
         self.worker: threading.Thread | None = None
+        self.cancel_event = threading.Event()
+        self.quit_requested = False
+        self.run_error: str | None = None
         self.csv_path = ""
         self.json_path = ""
         self.result_files: list[Path] = []
@@ -560,7 +586,7 @@ class SpeedtestTUI(App[None]):
         self._set_status("REFRESH", f"  loading models from {host}")
         try:
             models = list_models(host, timeout)
-        except urllib.error.URLError as exc:
+        except (OSError, ValueError) as exc:
             self.query_one("#model-list", SelectionList).clear_options()
             self._set_status("ERROR", f"  could not reach Ollama: {exc}")
             self._set_details(f"Could not reach Ollama at {host}.\n\n{exc}")
@@ -573,6 +599,24 @@ class SpeedtestTUI(App[None]):
         model_list.add_options((model, model, model in selected) for model in models)
         self.query_one("#top-center", Static).update(self._topbar_text(len(models)))
         self._set_status("READY", f"  {len(models)} models · space toggles · s starts profiling")
+        if not models:
+            self._set_status("EMPTY", "  no text-generation models found · install one with ollama pull")
+
+    async def action_quit(self) -> None:
+        if self.running:
+            self.quit_requested = True
+            self.cancel_event.set()
+            self._set_status("STOPPING", "  waiting for request to respond, then unloading and saving results")
+            return
+        self.exit()
+
+    async def on_unmount(self) -> None:
+        # Also cover programmatic exit or terminal teardown. The worker owns its
+        # results and can persist them without a live UI or synchronous callbacks.
+        if self.worker is not None and self.worker.is_alive():
+            self.cancel_event.set()
+            while self.worker.is_alive():
+                await asyncio.sleep(0.05)
 
     def action_start_run(self) -> None:
         if self.running:
@@ -592,6 +636,9 @@ class SpeedtestTUI(App[None]):
             return
 
         self.running = True
+        self.cancel_event.clear()
+        self.quit_requested = False
+        self.run_error = None
         self.results = []
         default_csv, default_json = default_result_paths(results_dir=self.results_dir)
         self.csv_path = self._arg("csv", None) or default_csv
@@ -606,7 +653,7 @@ class SpeedtestTUI(App[None]):
             target=self._run_profile,
             args=(models, config),
             name="ollama-speedtest-profiler",
-            daemon=True,
+            daemon=False,
         )
         self.worker.start()
 
@@ -679,13 +726,56 @@ class SpeedtestTUI(App[None]):
             self.action_load_latest()
 
     def _run_profile(self, models: list[str], config: SimpleNamespace) -> None:
+        results: list[TrialResult] = []
+        status = "running"
+        error = None
+
         def progress(message: str) -> None:
-            self._from_thread(self._set_status, "RUNNING", f"  {message}")
+            self.post_message(ProfileProgress(message))
 
-        for result in run_benchmarks(models, config, progress):
-            self._from_thread(self._record_result, result, models)
+        def save() -> None:
+            write_csv(self.csv_path, results)
+            write_json(self.json_path, config, models, results, status=status)
 
-        self._from_thread(self._finish_run, models, config)
+        try:
+            save()
+            with closing(run_benchmarks(models, config, progress, self.cancel_event)) as trials:
+                for result in trials:
+                    results.append(result)
+                    self.post_message(TrialCompleted(result, models))
+                    save()
+            status = "cancelled" if self.cancel_event.is_set() else "completed"
+        except Exception as exc:
+            status = "failed"
+            error = str(exc)
+        finally:
+            if self.cancel_event.is_set():
+                status = "cancelled"
+                # Cancellation also overrides --keep-loaded, including a quit
+                # arriving after the final result but before persistence finishes.
+                try:
+                    unload_loaded_models(config.host, min(config.timeout, 30), quiet=True)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    error = f"{error}; cleanup failed: {exc}" if error else f"cleanup failed: {exc}"
+            if error:
+                status = "failed"
+            try:
+                save()
+            except (OSError, ValueError) as exc:
+                error = f"{error}; saving failed: {exc}" if error else f"saving failed: {exc}"
+                status = "failed"
+            self.run_error = error
+            self.post_message(ProfileFinished(status, error))
+
+    def on_profile_progress(self, event: ProfileProgress) -> None:
+        if not self.quit_requested:
+            self._set_status("RUNNING", f"  {event.text}")
+
+    def on_trial_completed(self, event: TrialCompleted) -> None:
+        self._record_result(event.result, event.models)
+
+    def on_profile_finished(self, event: ProfileFinished) -> None:
+        self._finish_run(event.status, event.error)
 
     def _record_result(self, result: TrialResult, models: list[str]) -> None:
         self.results.append(result)
@@ -694,20 +784,23 @@ class SpeedtestTUI(App[None]):
         self._set_section_header(models=models, result_count=len(self.results))
         self._set_details(self._summary_text(self.results))
 
-    def _finish_run(self, models: list[str], config: SimpleNamespace) -> None:
-        for path in {self.csv_path, self.json_path}:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-        write_csv(self.csv_path, self.results)
-        write_json(self.json_path, config, models, self.results)
-        self._refresh_result_picker(selected=Path(self.json_path))
+    def _finish_run(self, status: str, error: str | None) -> None:
         self.running = False
+        self._refresh_result_picker(selected=Path(self.json_path))
+        if error:
+            self.quit_requested = False
+            self._set_status("ERROR", f"  {error}")
+            self._set_details(f"Run could not finish cleanly: {error}\n\n" + self._summary_text(self.results))
+            return
         errors = sum(1 for result in self.results if result.error)
-        mode = "DONE" if errors == 0 else "ERRORS"
+        mode = "CANCELLED" if status == "cancelled" else "DONE" if errors == 0 else "ERRORS"
         suffix = f"{len(self.results)} trials · CSV {self.csv_path} · JSON {self.json_path}"
         if errors:
             suffix = f"{errors} failed · {suffix}"
         self._set_status(mode, f"  {suffix}")
         self._set_details(self._summary_text(self.results, Path(self.json_path)))
+        if self.quit_requested:
+            self.exit()
 
     def _append_result_row(self, result: TrialResult) -> None:
         status = Text("ok", style=MUTED["project"]) if result.error is None else Text("error", style=MUTED["pri_a"])
@@ -910,20 +1003,16 @@ class SpeedtestTUI(App[None]):
         text.append(f"{model_count} models", style=MUTED["dim"])
         return text
 
-    def _from_thread(self, callback: Any, *args: Any) -> None:
-        try:
-            self.call_from_thread(callback, *args)
-        except RuntimeError:
-            pass
-
-
 def run_tui(args: argparse.Namespace | None = None) -> int:
-    SpeedtestTUI(args).run()
+    app = SpeedtestTUI(args)
+    app.run()
+    if app.run_error:
+        print(f"Benchmark could not finish cleanly: {app.run_error}", file=sys.stderr)
+        return 1
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     validate_args(args)
-    run_tui(args)
-    return 0
+    return run_tui(args)

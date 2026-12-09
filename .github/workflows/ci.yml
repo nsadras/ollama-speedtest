@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - run: uv run --no-sync python -m unittest discover -s tests -v
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+          python-version: "3.13"
+      - run: uv build --no-sources
+      - run: uv run --no-project python scripts/check_dist.py
+      - run: uvx --from 'twine>=6.1' twine check --strict dist/*
+      - name: Test installed wheel
+        run: uv run --isolated --no-project --with dist/*.whl python -m unittest discover -s tests -v
+      - name: Test installed source distribution
+        run: uv run --isolated --no-project --with dist/*.tar.gz python -m unittest discover -s tests -v
+      - name: Check installed command entry points
+        run: |
+          uv run --isolated --no-project --with dist/*.whl ollama-speedtest --help
+          uv run --isolated --no-project --with dist/*.whl ollama-speedtest-tui --help
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
+

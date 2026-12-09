@@ -3,7 +3,7 @@
 Small `uv`-managed utility for measuring basic latency metrics for local Ollama
 models.
 
-![Ollama Speedtest TUI](speedtest-screenshot.png)
+![Ollama Speedtest TUI](https://raw.githubusercontent.com/nsadras/ollama-speedtest/main/speedtest-screenshot.png)
 
 ## Installation
 
@@ -13,6 +13,9 @@ Ollama Speedtest as a command you can run from any directory:
 ```bash
 uv tool install git+https://github.com/nsadras/ollama-speedtest.git
 ```
+
+After the first PyPI release is published, you can install it with
+`uv tool install ollama-speedtest` or try it with `uvx ollama-speedtest`.
 
 If you already have this repository checked out, install your local copy instead
 by running this once from the repository directory:
@@ -67,6 +70,25 @@ For the non-interactive CLI benchmark, pass `--cli`:
 ```bash
 uv run ollama-speedtest --cli
 ```
+
+Automatic discovery and the TUI list only models with text-generation support;
+embedding-only models are excluded. For older Ollama versions that omit
+capabilities from `/api/tags`, the tool checks `/api/show`. If neither endpoint
+provides capability information, the model remains available for compatibility.
+An explicitly requested CLI model with known unsupported capabilities is rejected
+before any benchmark models are unloaded.
+
+To quit during a TUI run, press `q` outside a text field or `Ctrl+Q` from anywhere.
+The tool stops scheduling trials, cancels the active generation when the next
+stream message arrives, unloads models, saves partial results, and then closes.
+While a model is loading or a server is unresponsive, shutdown may wait for the
+request to respond or reach its configured timeout. Cancellation overrides
+`--keep-loaded`. Completed trials are saved after each trial using atomic file
+replacement; JSON metadata records `running`, `completed`, `cancelled`, or
+`failed`. A cancelled request is recorded as an error, excluded from summary
+scores. If cleanup or saving fails, the TUI displays the error and stays open.
+Forced process termination cannot guarantee cleanup, but completed checkpoints
+remain on disk.
 
 Results are written to timestamped CSV and JSON files in your user data directory:
 
@@ -176,3 +198,48 @@ This follows Ollama's documented [model residency controls](https://docs.ollama.
 - `prompt_eval_cached_count`: cached prompt tokens, when reported by Ollama.
 
 colorscheme heavily inspired by [Tuxedo TUI](https://github.com/webstonehq/tuxedo/tree/main)
+
+## Development and releases
+
+The project is licensed under the [MIT license](https://github.com/nsadras/ollama-speedtest/blob/main/LICENSE).
+Run the checks locally with:
+
+```bash
+uv sync --locked
+uv run python -m unittest discover -s tests -v
+uv build --no-sources
+uv run --no-project python scripts/check_dist.py
+uvx --from 'twine>=6.1' twine check --strict dist/*
+```
+
+CI runs the tests on Linux, macOS, and Windows with Python 3.11–3.14. It also
+checks package metadata and archive contents, tests clean installations of the
+wheel and source distribution, and checks both command entry points. Tests use
+mocked Ollama responses and do not require a running server or GPU.
+
+The release workflow publishes the tested artifacts to PyPI when a version tag
+is pushed. Before the first release:
+
+1. Create a PyPI account, verify its email, and enable two-factor authentication.
+2. Create a GitHub environment named `pypi` in this repository; configure any
+   desired release approval rules there.
+3. In PyPI account settings → Publishing, add a pending GitHub publisher with
+   project `ollama-speedtest`, owner `nsadras`, repository `ollama-speedtest`,
+   workflow `release.yml`, and environment `pypi`.
+4. Commit the intended version in `pyproject.toml` and updated `uv.lock`, push it,
+   and verify CI passes. For subsequent releases, increment the version first.
+5. Tag that commit and push the tag (for example, `v0.1.0`). This triggers the
+   publishing workflow; the tag must match the package version exactly.
+
+```bash
+git tag -a v0.1.0 -m "Release 0.1.0"
+git push origin v0.1.0
+```
+
+The publish job uses PyPI Trusted Publishing; no stored PyPI token is needed.
+It runs only after the compatibility tests and package checks succeed. Keep
+`dist/` limited to artifacts for the intended version. `planning/`, results,
+screenshots, and build outputs are excluded from the source archive.
+
+See the [uv publishing guide](https://docs.astral.sh/uv/guides/integration/github/#publishing-to-pypi)
+and [PyPI pending publisher setup](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).

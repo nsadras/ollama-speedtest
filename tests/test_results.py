@@ -24,7 +24,7 @@ RESULT = TrialResult(
 
 class ResultsTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(contextlib.chdir(self.root))
         self.enterContext(patch.dict(os.environ, {"OLLAMA_SPEEDTEST_RESULTS_DIR": ""}))
 
@@ -56,7 +56,7 @@ class ResultsTests(unittest.TestCase):
         args = parse_args([
             "--results-dir", "~/benchmarks", "--csv", "~/custom.csv", "--json", "custom.json"
         ])
-        self.assertEqual(args.results_dir, Path.home() / "benchmarks")
+        self.assertEqual(args.results_dir, (Path.home() / "benchmarks").resolve())
         self.assertEqual(args.csv, str(Path.home() / "custom.csv"))
         self.assertEqual(args.json, "custom.json")
 
@@ -79,6 +79,7 @@ class ResultsTests(unittest.TestCase):
                     argv += ["--csv", "exports/custom.csv", "--json", "exports/custom.json"]
                 with patch("ollama_speedtest.benchmark_trial", return_value=RESULT), \
                         patch("ollama_speedtest.unload_loaded_models"), \
+                        patch("ollama_speedtest.supports_completion", return_value=True), \
                         contextlib.redirect_stdout(io.StringIO()), \
                         contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(main(argv), 0)
@@ -116,7 +117,7 @@ class TUIResultsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_run_saves_and_loads_history_from_selected_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary) / "history"
+            directory = Path(temporary).resolve() / "history"
             app = SpeedtestTUI(parse_args([
                 "--results-dir", str(directory), "--keep-loaded", "--model", "test-model"
             ]))
