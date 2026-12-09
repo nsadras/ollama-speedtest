@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import io
 import json
@@ -97,6 +98,13 @@ class ResultsTests(unittest.TestCase):
 
 
 class TUIResultsTests(unittest.IsolatedAsyncioTestCase):
+    async def wait_for_cold_start_label(self, app, pilot, expected):
+        # Keyboard delivery and the resulting Button.Pressed message may still
+        # be pending when pilot.press returns, especially on Windows runners.
+        async with asyncio.timeout(5):
+            while str(app.query_one("#cold-start", Button).label) != expected:
+                await pilot.pause(0.01)
+
     async def test_cold_start_controls_reach_benchmark_config(self):
         app = SpeedtestTUI(parse_args(["--cold-start", "--num-ctx", "2048", "--seed", "17"]))
         with patch("ollama_speedtest.tui.list_models", return_value=[]):
@@ -108,12 +116,13 @@ class TUIResultsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(config.num_ctx, 2048)
                 self.assertEqual(config.seed, 17)
                 await pilot.click("#cold-start")
-                self.assertEqual(str(app.query_one("#cold-start", Button).label), "off")
+                await self.wait_for_cold_start_label(app, pilot, "off")
                 self.assertFalse(app.cold_start)
                 with self.assertRaisesRegex(ValueError, "warm-ups"):
                     app._read_config()
+                self.assertIs(app.focused, app.query_one("#cold-start", Button))
                 await pilot.press("enter")
-                self.assertEqual(str(app.query_one("#cold-start", Button).label), "on")
+                await self.wait_for_cold_start_label(app, pilot, "on")
                 self.assertTrue(app._read_config().cold_start)
 
     async def test_run_saves_and_loads_history_from_selected_directory(self):
