@@ -7,15 +7,11 @@ models.
 
 ## Installation
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then install
-Ollama Speedtest as a command you can run from any directory:
+Install with uv [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
-uv tool install git+https://github.com/nsadras/ollama-speedtest.git
+uv tool install ollama-speedtest
 ```
-
-After the first PyPI release is published, you can install it with
-`uv tool install ollama-speedtest` or try it with `uvx ollama-speedtest`.
 
 If you already have this repository checked out, install your local copy instead
 by running this once from the repository directory:
@@ -24,9 +20,7 @@ by running this once from the repository directory:
 uv tool install .
 ```
 
-uv installs the command for your user account in an isolated environment. No
-virtualenv activation or `sudo` is needed. If your shell cannot find the command,
-add uv's executable directory to your `PATH`:
+If your shell cannot find the command, add uv's executable directory to your `PATH`:
 
 ```bash
 uv tool update-shell
@@ -71,24 +65,7 @@ For the non-interactive CLI benchmark, pass `--cli`:
 uv run ollama-speedtest --cli
 ```
 
-Automatic discovery and the TUI list only models with text-generation support;
-embedding-only models are excluded. For older Ollama versions that omit
-capabilities from `/api/tags`, the tool checks `/api/show`. If neither endpoint
-provides capability information, the model remains available for compatibility.
-An explicitly requested CLI model with known unsupported capabilities is rejected
-before any benchmark models are unloaded.
-
 To quit during a TUI run, press `q` outside a text field or `Ctrl+Q` from anywhere.
-The tool stops scheduling trials, cancels the active generation when the next
-stream message arrives, unloads models, saves partial results, and then closes.
-While a model is loading or a server is unresponsive, shutdown may wait for the
-request to respond or reach its configured timeout. Cancellation overrides
-`--keep-loaded`. Completed trials are saved after each trial using atomic file
-replacement; JSON metadata records `running`, `completed`, `cancelled`, or
-`failed`. A cancelled request is recorded as an error, excluded from summary
-scores. If cleanup or saving fails, the TUI displays the error and stays open.
-Forced process termination cannot guarantee cleanup, but completed checkpoints
-remain on disk.
 
 Results are written to timestamped CSV and JSON files in your user data directory:
 
